@@ -17,3 +17,6 @@ __pycache__/
 frontend/node_modules/
 frontend/dist/
 src/previs/api/studio_dist/
+
+# Local runtime state from start.sh/stop.sh (pids + logs)
+.run/
