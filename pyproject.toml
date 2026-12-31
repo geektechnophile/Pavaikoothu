@@ -1,43 +1,86 @@
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "previs-director-ai"
-version = "0.1.0"
-description = "Previs Director AI: screenplay to storyboard frames and animatic, with an asset-bible pipeline."
+version = "0.3.0"
+description = "Local-first film previs director: screenplay parsing, asset bible, storyboard frames, continuity gates, and verifiable animatic export (prototype profile)"
 readme = "README.md"
 requires-python = ">=3.11"
-authors = [{ name = "geektechnophile" }]
+license = { text = "MIT" }
 dependencies = [
-    "pydantic>=2.9,<3",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "pillow>=10.3.0",
+    "cadquery>=2.4.0",
+    "kafka-python>=2.0.2",
 ]
 
 [project.optional-dependencies]
-imaging = ["Pillow>=10"]
-geometry = ["trimesh>=4"]
-cad = ["cadquery>=2"]
+# Development / test tooling
 dev = [
-    "pytest>=8",
-    "pytest-asyncio>=0.24",
-    "ruff>=0.8",
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+    "httpx>=0.27.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+# Proxy-box geometry + static physics checks (trimesh). Without this extra the
+# geometry capability reports unavailable and approval gates fail honestly.
+geometry = [
+    "trimesh>=4.0.0",
+    "numpy>=1.26",
+]
+# Playable MP4 animatic encoding when no system ffmpeg is present.
+image3d = ["torch>=2.1"]
+export = [
+    "imageio-ffmpeg>=0.5.0",
+]
+# Optional parametric CAD STEP generation (otherwise a JSON spec is written).
+cad = [
+    "cadquery>=2.4.0",
+]
+# Optional Redis backend preference (runtime_backends); never required.
+redis = [
+    "redis>=5.0.0",
+]
+# Legacy optional Postgres profile (not the canonical prototype store).
+postgres = [
+    "sqlalchemy>=2.0.30",
+    "asyncpg>=0.29.0",
+    "psycopg[binary]>=3.1.18",
+    "alembic>=1.13.0",
+]
+all = [
+    "previs-director-ai[dev,geometry,export,redis]",
 ]
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/previs"]
+[tool.setuptools.packages.find]
+where = ["src"]
 
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+# Lint gate (CI + `make lint`): this codebase intentionally uses broad
+# `except Exception` guards around optional integrations, so the enforced
+# rule set is the correctness core (E4/E7/E9/F) plus import sorting (I).
+# Broader advisory rules (BLE/S/TRY/UP...) are not gating; run
+# `ruff check --select ALL` locally for advisory output.
 [tool.ruff]
-line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
-ignore = ["E501"]
+select = ["E4", "E7", "E9", "F", "I"]
 
-[tool.ruff.lint.isort]
-known-first-party = ["previs"]
+[tool.ruff.lint.per-file-ignores]
+# Standalone scripts bootstrap sys.path (src/) before importing previs.
+"scripts/*.py" = ["E402"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
+[tool.mypy]
+ignore_missing_imports = true
+warn_unused_ignores = false
+check_untyped_defs = true

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from pydantic import BaseModel
 
 from previs.agents.continuity import ContinuityAuditReport, inspect_agent_continuity

@@ -1,11 +1,9 @@
-from __future__ import annotations
-
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from previs.agents.state import utc_now_iso
 from previs.flow_adapters.registry import resolve_persistence_adapter
 from previs.messaging.bus import get_event_bus
 
@@ -17,6 +15,10 @@ AGENT_EVENT_TOPICS: tuple[str, ...] = (
 )
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 class AgentTelemetrySnapshot(BaseModel):
     run_id: str
     events_recorded: int = 0
@@ -25,7 +27,7 @@ class AgentTelemetrySnapshot(BaseModel):
     total_estimated_cost_usd: float = 0.0
     last_status: str | None = None
     last_tool_name: str | None = None
-    updated_at_utc: str = Field(default_factory=utc_now_iso)
+    updated_at_utc: str = Field(default_factory=_utc_now_iso)
     events: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -37,7 +39,6 @@ class AgentTelemetryCollector:
         self._attached_loop_id: int | None = None
         self._attached_bus_id: int | None = None
         self._by_run: dict[str, AgentTelemetrySnapshot] = {}
-        self._attach_task: asyncio.Task[None] | None = None
 
     def _current_loop_id(self) -> int | None:
         try:
@@ -55,25 +56,34 @@ class AgentTelemetryCollector:
         ):
             return
 
-        async def _on_envelope(envelope: Any) -> None:
-            if isinstance(envelope, dict):
-                raw_payload = envelope.get("payload")
-                data = dict(raw_payload) if isinstance(raw_payload, dict) else dict(envelope)
-                if "event_topic" not in data and envelope.get("topic"):
-                    data["event_topic"] = envelope["topic"]
-            else:
-                raw_payload = getattr(envelope, "payload", None)
-                data = dict(raw_payload) if isinstance(raw_payload, dict) else {}
-                topic_attr = getattr(envelope, "event_type", None) or getattr(
-                    envelope, "topic", None
-                )
-                if topic_attr and "event_topic" not in data:
-                    data["event_topic"] = topic_attr
-            await self.handle_event(data)
+        subscribe_fn = getattr(bus, "subscribe", None)
+        if callable(subscribe_fn):
+            async def _on_envelope(envelope: Any) -> None:
+                if isinstance(envelope, dict):
+                    raw_payload = envelope.get("payload")
+                    data = dict(raw_payload) if isinstance(raw_payload, dict) else dict(envelope)
+                    if "event_topic" not in data and envelope.get("topic"):
+                        data["event_topic"] = envelope["topic"]
+                else:
+                    raw_payload = getattr(envelope, "payload", None)
+                    data = dict(raw_payload) if isinstance(raw_payload, dict) else {}
+                    topic_attr = getattr(envelope, "event_type", None) or getattr(envelope, "topic", None)
+                    if topic_attr and "event_topic" not in data:
+                        data["event_topic"] = topic_attr
+                await self.handle_event(data)
 
-        res = bus.subscribe(list(AGENT_EVENT_TOPICS), "agent_telemetry_collector", _on_envelope)
-        if asyncio.iscoroutine(res):
-            await res
+            try:
+                res = subscribe_fn(list(AGENT_EVENT_TOPICS), "agent_telemetry_collector", _on_envelope)
+                if asyncio.iscoroutine(res):
+                    await res
+            except TypeError:
+                for topic in AGENT_EVENT_TOPICS:
+                    try:
+                        res = subscribe_fn(topic, _on_envelope)
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except TypeError:
+                        pass
 
         self._subscribed = True
         self._attached_bus_id = id(bus)
@@ -89,11 +99,9 @@ class AgentTelemetryCollector:
         ):
             return
         if loop_id is not None:
-            self._attach_task = asyncio.create_task(self.ensure_attached())
+            asyncio.create_task(self.ensure_attached())
 
-    async def handle_event(
-        self, payload: dict[str, Any] | None = None, **kwargs: Any
-    ) -> AgentTelemetrySnapshot | None:
+    async def handle_event(self, payload: dict[str, Any] | None = None, **kwargs: Any) -> AgentTelemetrySnapshot | None:
         event_data: dict[str, Any] = dict(payload or {})
         for k, v in kwargs.items():
             if k not in event_data:
@@ -117,7 +125,7 @@ class AgentTelemetryCollector:
         topic = str(event_data.get("event_topic") or event_data.get("topic") or "agent.event")
         entry = {
             "topic": topic,
-            "timestamp_utc": str(event_data.get("timestamp_utc") or utc_now_iso()),
+            "timestamp_utc": str(event_data.get("timestamp_utc") or _utc_now_iso()),
             "payload": event_data,
         }
         snap.events.append(entry)
@@ -139,7 +147,7 @@ class AgentTelemetryCollector:
         if cost_delta > 0.0:
             snap.total_estimated_cost_usd = round(snap.total_estimated_cost_usd + cost_delta, 6)
 
-        snap.updated_at_utc = utc_now_iso()
+        snap.updated_at_utc = _utc_now_iso()
         self._by_run[run_id] = snap
 
         await resolve_persistence_adapter().upsert_record(
@@ -154,9 +162,7 @@ class AgentTelemetryCollector:
         await asyncio.sleep(0.01)
         if run_id in self._by_run:
             return self._by_run[run_id]
-        raw = await resolve_persistence_adapter().get_record(
-            namespace="agent_telemetry", record_id=run_id
-        )
+        raw = await resolve_persistence_adapter().get_record(namespace="agent_telemetry", record_id=run_id)
         if isinstance(raw, dict):
             snap = AgentTelemetrySnapshot.model_validate(raw)
             self._by_run[run_id] = snap

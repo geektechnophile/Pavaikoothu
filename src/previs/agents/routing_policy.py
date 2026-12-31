@@ -15,11 +15,7 @@ IMAGE_ROUTING_POLICY: dict[str, Any] = {
 
 def select_initial_model(shot: dict[str, Any]) -> str:
     """Assigns the initial image model based on shot complexity and control requirements."""
-    if (
-        shot.get("requires_ipadapter")
-        or shot.get("requires_controlnet")
-        or shot.get("requires_lora")
-    ):
+    if shot.get("requires_ipadapter") or shot.get("requires_controlnet") or shot.get("requires_lora"):
         return IMAGE_ROUTING_POLICY["control_and_lora"]
     if shot.get("complexity") == "high" or shot.get("hero_shot"):
         return IMAGE_ROUTING_POLICY["complex_polish"]

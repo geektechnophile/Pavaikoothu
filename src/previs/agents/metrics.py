@@ -1,11 +1,14 @@
-from __future__ import annotations
-
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from previs.agents.state import AgentRunState, utc_now_iso
+from previs.agents.state import AgentRunState
 from previs.flow_adapters.registry import resolve_persistence_adapter
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class AgentRunMetrics(BaseModel):
@@ -23,7 +26,7 @@ class AgentRunMetrics(BaseModel):
     continuity_locks_count: int = 0
     tool_calls_by_name: dict[str, int] = Field(default_factory=dict)
     steps_by_quality_tier: dict[str, int] = Field(default_factory=dict)
-    computed_at_utc: str = Field(default_factory=utc_now_iso)
+    computed_at_utc: str = Field(default_factory=_utc_now_iso)
 
 
 def compute_agent_metrics_from_state(state: AgentRunState) -> AgentRunMetrics:
@@ -42,10 +45,12 @@ def compute_agent_metrics_from_state(state: AgentRunState) -> AgentRunMetrics:
             elif tool_name == "lock_scene_continuity":
                 lock_count += 1
 
-        obs: dict[str, Any] = (
-            rec.observation_summary if isinstance(rec.observation_summary, dict) else {}
-        )
-        policy = obs.get("policy") if isinstance(obs.get("policy"), dict) else {}
+        obs_candidate = getattr(rec, "observation_summary", None)
+        if not isinstance(obs_candidate, dict):
+            obs_candidate = getattr(rec, "observation", None)
+        obs: dict[str, Any] = obs_candidate if isinstance(obs_candidate, dict) else {}
+        policy_raw = obs.get("policy")
+        policy: dict[str, Any] = policy_raw if isinstance(policy_raw, dict) else {}
         tier = str(policy.get("quality_tier") or "none")
         tier_counts[tier] = tier_counts.get(tier, 0) + 1
 
@@ -69,7 +74,7 @@ def compute_agent_metrics_from_state(state: AgentRunState) -> AgentRunMetrics:
         continuity_locks_count=lock_count,
         tool_calls_by_name=tool_counts,
         steps_by_quality_tier=tier_counts,
-        computed_at_utc=utc_now_iso(),
+        computed_at_utc=_utc_now_iso(),
     )
 
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from previs.domain.models.asset import UniversalAsset
@@ -20,12 +20,12 @@ class ReferenceResearchAgent:
         notes: str = "",
         supported_properties: dict[str, Any] | None = None,
     ) -> EvidenceSource:
-        src_id = f"src_{asset.identity.asset_id}_{len(asset.evidence) + 1:02d}"
+        src_id = f"src_{asset.identity.asset_id}_{len(asset.evidence)+1:02d}"
         src = EvidenceSource(
             source_id=src_id,
             source_type=source_type,  # type: ignore[arg-type]
             uri=uri,
-            captured_at=datetime.now(UTC).isoformat(),
+            captured_at=datetime.now(timezone.utc).isoformat(),
             authority=authority,
             license=license,
             notes=notes,
@@ -41,7 +41,7 @@ class ReferenceResearchAgent:
                 )
             asset.properties.append(
                 TrackedProperty(
-                    property_id=f"prop_{asset.identity.asset_id}_{prop_name}_{len(asset.properties) + 1}",
+                    property_id=f"prop_{asset.identity.asset_id}_{prop_name}_{len(asset.properties)+1}",
                     name=prop_name,
                     value=value,
                     provenance="sourced",

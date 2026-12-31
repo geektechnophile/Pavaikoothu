@@ -1,92 +1,71 @@
-"""Filesystem artifact storage for per-run outputs.
-
-All run-scoped files (asset bibles, checkpoints, audit logs, geometry, CAD
-exports, rendered frames) live under :data:`BASE_DATA_DIR`::
-
-    $PREVIS_DATA_DIR/<run_id>/asset_bible.json
-    $PREVIS_DATA_DIR/<run_id>/geometry/<asset_id>_rev<n>.glb
-    ...
-
-``BASE_DATA_DIR`` comes from ``PREVIS_DATA_DIR``, falling back to
-``LOCAL_DATA_DIR``, then ``.previs_state`` in the working directory.
-Every path handed out by :func:`resolve_contained_path` is verified to stay
-inside ``BASE_DATA_DIR`` so a hostile run/asset id cannot escape the store.
-"""
-
 from __future__ import annotations
 
 import hashlib
 import os
 import re
-import uuid
+import tempfile
 from pathlib import Path
 
-BASE_DATA_DIR: Path = Path(
-    os.environ.get("PREVIS_DATA_DIR") or os.environ.get("LOCAL_DATA_DIR") or ".previs_state"
-).expanduser()
+from previs.config.runtime_paths import get_runtime_paths
 
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
 
 
-def validate_safe_id(value: str, field_name: str = "id") -> str:
-    """Reject ids that could escape the artifact store (slashes, ``..``, ...)."""
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or ".." in value
-        or not _SAFE_ID_RE.match(value)
-    ):
-        raise ValueError(
-            f"Invalid {field_name}: {value!r}. "
-            "Expected a non-empty id using only letters, digits, '.', '_' and '-'."
-        )
+def get_base_data_dir() -> Path:
+    """Return the currently configured data root (resolved dynamically)."""
+
+    return get_runtime_paths().root
+
+
+# Backwards-compatible constant for older imports. New code should call
+# get_base_data_dir() so tests that change LOCAL_DATA_DIR/PREVIS_DATA_DIR take
+# effect without reimporting modules.
+BASE_DATA_DIR = get_base_data_dir()
+
+
+def validate_safe_id(value: str, label: str = "id") -> str:
+    if not value or not _SAFE_ID_RE.match(value):
+        raise ValueError(f"Invalid {label}: {value!r}")
     return value
 
 
-def resolve_contained_path(run_id: str, *parts: str | Path) -> Path:
-    """Return ``BASE_DATA_DIR/<run_id>/<parts...>`` guaranteed to stay inside the store."""
-    validate_safe_id(run_id, "run_id")
-    base = BASE_DATA_DIR.resolve()
-    candidate = base.joinpath(run_id, *[str(part) for part in parts]).resolve()
-    if not candidate.is_relative_to(base):
-        raise ValueError(f"Path escapes BASE_DATA_DIR: {candidate}")
-    return candidate
+def resolve_contained_path(*parts: str) -> Path:
+    base = get_base_data_dir()
+    for part in parts:
+        validate_safe_id(part, "path segment")
+    target = base.joinpath(*parts).resolve()
+    if base not in target.parents and target != base:
+        raise ValueError(f"Path traversal blocked: {target}")
+    return target
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> str:
-    """Write ``data`` to ``path`` atomically; return its sha256 hex digest."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+def run_artifact_dir(run_id: str, *parts: str) -> Path:
+    return resolve_contained_path(run_id, *parts)
+
+
+def atomic_write_bytes(target: Path, data: bytes) -> str:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp_")
     try:
-        with tmp.open("wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
         raise
     return hashlib.sha256(data).hexdigest()
 
 
-def atomic_write_text(path: Path, text: str) -> str:
-    """Write ``text`` (utf-8) to ``path`` atomically; return its sha256 hex digest."""
-    return atomic_write_bytes(path, text.encode("utf-8"))
+def atomic_write_text(target: Path, text: str) -> str:
+    return atomic_write_bytes(target, text.encode("utf-8"))
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(64 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-__all__ = [
-    "BASE_DATA_DIR",
-    "atomic_write_bytes",
-    "atomic_write_text",
-    "resolve_contained_path",
-    "sha256_file",
-    "validate_safe_id",
-]
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()

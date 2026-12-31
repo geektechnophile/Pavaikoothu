@@ -25,9 +25,7 @@ class MeasurementAgent:
         tolerance: float | None = None,
     ) -> dict[str, object]:
         if provenance not in self.VALID_PROVENANCE:
-            raise ValueError(
-                f"Invalid provenance '{provenance}'. Must be one of {sorted(self.VALID_PROVENANCE)}"
-            )
+            raise ValueError(f"Invalid provenance '{provenance}'. Must be one of {sorted(self.VALID_PROVENANCE)}")
         if value < 0:
             raise ValueError(f"Dimension '{name}' cannot be negative: {value}")
 
@@ -44,9 +42,7 @@ class MeasurementAgent:
             asset.geometry.tolerances[name] = float(tolerance)
         return entry
 
-    def validate_tolerances(
-        self, asset: UniversalAsset, measured_overrides: dict[str, float]
-    ) -> list[str]:
+    def validate_tolerances(self, asset: UniversalAsset, measured_overrides: dict[str, float]) -> list[str]:
         defects: list[str] = []
         for dim_name, actual in measured_overrides.items():
             ref = asset.geometry.dimensions.get(dim_name)
@@ -55,7 +51,5 @@ class MeasurementAgent:
                 continue
             target = float(ref["value"]) if isinstance(ref, dict) else float(ref)
             if abs(actual - target) > tol:
-                defects.append(
-                    f"Dimension '{dim_name}' out of tolerance: actual={actual}, target={target}±{tol}"
-                )
+                defects.append(f"Dimension '{dim_name}' out of tolerance: actual={actual}, target={target}±{tol}")
         return defects

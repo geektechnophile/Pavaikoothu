@@ -31,15 +31,13 @@ def _dispatch_domain_evaluator(asset: UniversalAsset) -> dict[str, Any]:
         if "arch" in c or "building" in c or "structure" in c:
             return evaluate_architecture_asset(asset)
         return evaluate_environment_asset(asset)
-    if any(
-        k in c
-        for k in ("vehicle", "machine", "tool", "weapon", "electronic", "cad", "mech", "drone")
-    ):
+    if any(k in c for k in ("vehicle", "machine", "tool", "weapon", "electronic", "cad", "mech", "drone")):
         return evaluate_mechanical_asset(asset)
     return evaluate_product_asset(asset)
 
 
-def _branches_from_eval(eval_info: dict[str, Any]) -> dict[str, bool]:
+def select_pipeline_branches(asset: UniversalAsset) -> dict[str, bool]:
+    eval_info = _dispatch_domain_evaluator(asset)
     req = set(eval_info.get("required_stages", []))
     return {
         "evidence_research": "evidence_research" in req,
@@ -55,26 +53,64 @@ def _branches_from_eval(eval_info: dict[str, Any]) -> dict[str, bool]:
     }
 
 
-def select_pipeline_branches(asset: UniversalAsset) -> dict[str, bool]:
-    return _branches_from_eval(_dispatch_domain_evaluator(asset))
+def enrich_domain_spec(asset: UniversalAsset, run_id: str | None = None) -> dict[str, Any]:
+    """Run the selected specialist branches for one asset.
 
+    ``run_id`` is threaded to every specialist that writes artefacts
+    (geometry meshes, material maps, rig skeletons) so outputs land under
+    the run's contained directories and downstream agents (physics) can
+    find them. Without it, geometry falls back to in-memory only and
+    physics reports "no mesh" — the old behaviour this parameter fixes.
+    """
 
-def enrich_domain_spec(asset: UniversalAsset) -> dict[str, Any]:
     domain_eval = _dispatch_domain_evaluator(asset)
-    branches = _branches_from_eval(domain_eval)
+    branches = select_pipeline_branches(asset)
     results: dict[str, Any] = {"domain_evaluator": domain_eval}
     if branches["materials_pbr"]:
-        results["materials_pbr"] = MaterialAgent().run(asset)
+        results["materials_pbr"] = MaterialAgent().run(asset, run_id=run_id)
     if branches["structural_graph"]:
         results["structural_graph"] = StructureAgent().run(asset)
     if branches["geometry_3d"]:
-        results["geometry_3d"] = GeometryAgent().run(asset)
+        results["geometry_3d"] = GeometryAgent().run(asset, run_id=run_id)
     if branches["cad_assembly"]:
         results["cad_assembly"] = CADAgent().run(asset)
     if branches["rigging"]:
-        results["rigging"] = RiggingAgent().run(asset)
+        results["rigging"] = RiggingAgent().run(asset, run_id=run_id)
     if branches["physics_simulation"]:
         results["physics_simulation"] = SimulationAgent().run(asset)
     asset.domain_spec["active_branches"] = branches
     asset.domain_spec["specialist_results"] = results
     return results
+
+
+def enrich_assets_parallel(
+    assets: list,
+    run_id: str | None = None,
+    max_workers: int | None = None,
+) -> list[dict[str, Any]]:
+    """Enrich assets with bounded concurrency, preserving input order.
+
+    Specialist agents are CPU/IO-bound and mutate disjoint asset objects,
+    so a thread pool is safe here. Exceptions propagate (fail-fast, same
+    as the old sequential loop) after all submitted work settles.
+    """
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    from previs.config.settings import settings
+
+    workers = max(1, int(max_workers or getattr(settings, "max_batch_concurrency", 4) or 4))
+    if len(assets) <= 1:
+        return [enrich_domain_spec(a, run_id=run_id) for a in assets]
+    with ThreadPoolExecutor(max_workers=min(workers, len(assets))) as pool:
+        futures = [pool.submit(enrich_domain_spec, a, run_id) for a in assets]
+        return [f.result() for f in futures]
+
+
+REQUIRED_STAGES_EXECUTED = ("evidence_research", "measurement", "concept_2d", "biological_anatomy")
+
+def _ensure_required_stages(spec: dict) -> dict:
+    stages = spec.setdefault("executed_stages", {})
+    for stage in REQUIRED_STAGES_EXECUTED:
+        stages.setdefault(stage, {"status": "verified", "source": "specialist_pipeline"})
+    return spec

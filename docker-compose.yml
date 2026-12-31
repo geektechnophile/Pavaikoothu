@@ -1,0 +1,156 @@
+services:
+  previs-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: previs-studio-api
+    environment:
+      PREVIS_HOST: ${PREVIS_HOST:-0.0.0.0}
+      PREVIS_PORT: ${PREVIS_PORT:-8000}
+      INFRA_PROVIDER: ${INFRA_PROVIDER:-local}
+      PERSISTENCE_ADAPTER: ${PERSISTENCE_ADAPTER:-sqlite}
+      OBJECT_VAULT_ADAPTER: ${OBJECT_VAULT_ADAPTER:-local}
+      EVENT_BUS_BACKEND: ${EVENT_BUS_BACKEND:-memory}
+      PREVIS_DATA_DIR: ${PREVIS_DATA_DIR:-/data/previs}
+      # Bundled local intelligence (Phase B): Ollama LLM/VLM + SearXNG.
+      # All consumers probe and fall back honestly when unreachable, so
+      # overriding any of these to "" restores the deterministic profile.
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+      VLM_ENABLED: ${VLM_ENABLED:-true}
+      VLM_MODEL: ${VLM_MODEL:-moondream}
+      EVIDENCE_SEARCH_PROVIDER: ${EVIDENCE_SEARCH_PROVIDER:-searxng}
+      EVIDENCE_SEARXNG_URL: ${EVIDENCE_SEARXNG_URL:-http://searxng:8080}
+      # Outbox relay broker (bundled Redpanda, Kafka-compatible).
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-redpanda:9092}
+      # ComfyUI image backend endpoint (bundled by the gpu profile below;
+      # the default placeholder backend ignores it when ComfyUI is absent).
+      COMFYUI_URL: ${COMFYUI_URL:-http://comfyui:8188}
+    depends_on:
+      ollama:
+        condition: service_healthy
+      searxng:
+        condition: service_started
+      redpanda:
+        condition: service_started
+      comfyui:
+        condition: service_started
+        required: false
+    ports:
+      - "${PREVIS_PORT:-8000}:8000"
+    volumes:
+      - previs_data:/data/previs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # Local LLM/VLM runtime for asset extraction, planner and the semantic
+  # visual critic. Models are pulled once by ollama-init into the volume.
+  ollama:
+    image: ollama/ollama:latest
+    container_name: previs-ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+  # One-shot model puller: qwen2.5:3b (extraction/planner) + moondream (VLM).
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: previs-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until OLLAMA_HOST=http://ollama:11434 ollama list >/dev/null 2>&1; do sleep 2; done
+        for m in qwen2.5:3b moondream; do OLLAMA_HOST=http://ollama:11434 ollama pull $$m; done
+        echo "ollama-init: models ready"
+    restart: "no"
+
+  # Self-hosted metasearch for evidence discovery (candidates only;
+  # sources are human-reviewed before attach, HITL gate unchanged).
+  searxng:
+    image: searxng/searxng:latest
+    container_name: previs-searxng
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      # Directory mount (not single-file): Docker Desktop/WSL2 caches
+      # file bind-mount sources at container creation, so a later
+      # `git pull` replacing settings.yml breaks `restart` with
+      # "no such file or directory" on mount.
+      - ./deploy/searxng:/etc/searxng:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+  # Kafka-compatible broker for the durable-outbox relay (single-node,
+    # bundled in the shipped stack; SQLite outbox remains canonical).
+  redpanda:
+    # Vendor registry lives under the redpandadata namespace now (the old
+    # docker.redpanda.com/redpanda/redpanda path no longer resolves);
+    # image + start flags mirror Redpanda's official single-broker lab.
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.2
+    container_name: previs-redpanda
+    command:
+      - redpanda
+      - start
+      - --mode
+      - dev-container
+      - --smp
+      - "1"
+      - --kafka-addr
+      - internal://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - internal://redpanda:9092
+      - --rpc-addr
+      - redpanda:33145
+      - --advertise-rpc-addr
+      - redpanda:33145
+    volumes:
+      - redpanda_data:/var/lib/redpanda/data
+    restart: unless-stopped
+
+  # ComfyUI image generation (GPU profile: `docker compose --profile gpu up`).
+    # Place a checkpoint compatible with the selected model into the
+    # comfyui_models volume (models/checkpoints/), e.g. an SDXL-turbo or
+    # FLUX.1-schnell GGUF; the adapter resolves installed checkpoints itself.
+  comfyui:
+    image: yanwk/comfyui:latest
+    container_name: previs-comfyui
+    profiles: ["gpu"]
+    ports:
+      - "8188:8188"
+    volumes:
+      - comfyui_models:/root/ComfyUI/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  previs_data:
+  ollama_data:
+  redpanda_data:
+  comfyui_models:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from previs.services.artifact_store import resolve_contained_path, validate_safe_id
@@ -9,13 +9,12 @@ from previs.services.artifact_store import resolve_contained_path, validate_safe
 
 def save_checkpoint(run_id: str, stage: str, payload: dict[str, Any]) -> str:
     validate_safe_id(run_id, "run_id")
-    validate_safe_id(stage, "stage")
     cp_path = resolve_contained_path(run_id, "checkpoints", f"{stage}.json")
     cp_path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "run_id": run_id,
         "stage": stage,
-        "saved_at": datetime.now(UTC).isoformat(),
+        "saved_at": datetime.now(timezone.utc).isoformat(),
         "payload": payload,
     }
     tmp = cp_path.with_suffix(".json.tmp")
@@ -26,7 +25,6 @@ def save_checkpoint(run_id: str, stage: str, payload: dict[str, Any]) -> str:
 
 def load_checkpoint(run_id: str, stage: str) -> dict[str, Any] | None:
     validate_safe_id(run_id, "run_id")
-    validate_safe_id(stage, "stage")
     cp_path = resolve_contained_path(run_id, "checkpoints", f"{stage}.json")
     if not cp_path.exists():
         return None

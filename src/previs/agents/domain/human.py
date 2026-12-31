@@ -10,19 +10,9 @@ def evaluate_human_asset(asset: UniversalAsset) -> dict[str, Any]:
     has_height = any("height" in k.lower() for k in dims)
     return {
         "domain_specialist": "human",
-        "required_stages": [
-            "evidence_research",
-            "measurement",
-            "concept_2d",
-            "geometry_3d",
-            "materials_pbr",
-            "biological_anatomy",
-            "rigging",
-        ],
+        "required_stages": ["evidence_research", "measurement", "concept_2d", "geometry_3d", "materials_pbr", "biological_anatomy", "rigging"],
         "has_height_spec": has_height,
         "anatomy_verified": False,
         "rig_ready": False,
-        "defects": []
-        if has_height
-        else ["Missing nominal stature/height measurement for human asset"],
+        "defects": [] if has_height else ["Missing nominal stature/height measurement for human asset"],
     }

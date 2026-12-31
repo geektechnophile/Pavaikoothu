@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import urllib.request
 from pathlib import Path
 from typing import Any
-
-logger = logging.getLogger(__name__)
 
 
 def upload_image_to_comfyui(image_path: str | Path, base_url: str | None = None) -> str | None:
@@ -15,26 +12,20 @@ def upload_image_to_comfyui(image_path: str | Path, base_url: str | None = None)
     p = Path(image_path)
     if not p.exists() or not p.is_file():
         return None
-    url = (base_url or os.getenv("COMFYUI_URL", "http://host.docker.internal:8188")).rstrip(
-        "/"
-    ) + "/upload/image"
+    url = (base_url or os.getenv("COMFYUI_URL", "http://host.docker.internal:8188")).rstrip("/") + "/upload/image"
     boundary = "----PrevisIPAdapterBoundary"
     filename = p.name
     file_bytes = p.read_bytes()
 
     body = (
-        (
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
-            f"Content-Type: image/png\r\n\r\n"
-        ).encode()
-        + file_bytes
-        + (
-            f"\r\n--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue'
-            f"\r\n--{boundary}--\r\n"
-        ).encode()
-    )
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+        f"Content-Type: image/png\r\n\r\n"
+    ).encode("utf-8") + file_bytes + (
+        f"\r\n--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="overwrite"\r\n\r\ntrue'
+        f"\r\n--{boundary}--\r\n"
+    ).encode("utf-8")
 
     req = urllib.request.Request(
         url,
@@ -47,7 +38,6 @@ def upload_image_to_comfyui(image_path: str | Path, base_url: str | None = None)
             data = json.loads(resp.read().decode("utf-8"))
             return str(data.get("name") or filename)
     except Exception:
-        logger.debug("ComfyUI image upload failed for %s", p, exc_info=True)
         return None
 
 
@@ -94,7 +84,6 @@ def find_approved_asset_reference_png(run_id: str) -> str | None:
     """Returns the first approved non-placeholder master sheet PNG path from AssetBible, if present."""
     try:
         from previs.agents.asset_bible import load_bible
-
         bible = load_bible(run_id)
         if not bible:
             return None
@@ -107,6 +96,5 @@ def find_approved_asset_reference_png(run_id: str) -> str | None:
                     if p.exists():
                         return str(p)
     except Exception:
-        logger.debug("Failed to resolve approved reference PNG for run %s", run_id, exc_info=True)
         return None
     return None

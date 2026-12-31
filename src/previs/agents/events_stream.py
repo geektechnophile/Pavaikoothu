@@ -1,11 +1,13 @@
-from __future__ import annotations
-
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from previs.agents.events import AgentTelemetrySnapshot, get_agent_telemetry_collector
-from previs.agents.state import utc_now_iso
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class FilteredAgentEvent(BaseModel):
@@ -24,7 +26,7 @@ class AgentEventsQueryReport(BaseModel):
     matched_count: int
     topic_filter: str | None = None
     min_step: int | None = None
-    queried_at_utc: str = Field(default_factory=utc_now_iso)
+    queried_at_utc: str = Field(default_factory=_utc_now_iso)
     events: list[FilteredAgentEvent] = Field(default_factory=list)
 
 
@@ -51,7 +53,8 @@ async def query_agent_events(
         if clean_topic and ev_topic != clean_topic:
             continue
 
-        payload = raw_ev.get("payload") if isinstance(raw_ev.get("payload"), dict) else {}
+        raw_payload = raw_ev.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         step_val = payload.get("step")
         step_int: int | None = None
         if isinstance(step_val, int):
@@ -59,8 +62,9 @@ async def query_agent_events(
         elif isinstance(step_val, str) and step_val.isdigit():
             step_int = int(step_val)
 
-        if min_step is not None and (step_int is None or step_int < int(min_step)):
-            continue
+        if min_step is not None:
+            if step_int is None or step_int < int(min_step):
+                continue
 
         tool_name_raw = payload.get("tool_name") or payload.get("tool")
         status_raw = payload.get("final_status") or payload.get("status")
@@ -69,7 +73,7 @@ async def query_agent_events(
             FilteredAgentEvent(
                 index=idx,
                 topic=ev_topic,
-                timestamp_utc=str(raw_ev.get("timestamp_utc") or utc_now_iso()),
+                timestamp_utc=str(raw_ev.get("timestamp_utc") or _utc_now_iso()),
                 step=step_int,
                 tool_name=str(tool_name_raw) if tool_name_raw else None,
                 status=str(status_raw) if status_raw else None,
@@ -85,6 +89,6 @@ async def query_agent_events(
         matched_count=len(matched),
         topic_filter=clean_topic,
         min_step=min_step,
-        queried_at_utc=utc_now_iso(),
+        queried_at_utc=_utc_now_iso(),
         events=matched,
     )

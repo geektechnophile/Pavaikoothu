@@ -1,99 +1,95 @@
 from __future__ import annotations
 
+import fcntl
 import json
-from datetime import UTC, datetime
+import time
+from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from previs.services.artifact_store import (
-    atomic_write_text,
-    resolve_contained_path,
-    validate_safe_id,
-)
+
+class AuditCorruptionError(RuntimeError):
+    """Raised when an audit log file is unreadable or corrupt."""
 
 
 class AgentAuditReport(BaseModel):
-    run_id: str
-    status: str = "recorded"
+    """Compatible audit report model expected by agent_routes.py."""
+    model_config = ConfigDict(extra="allow")
+
+    run_id: str | None = None
+    ts: float = Field(default_factory=time.time)
+    status: str | None = None
     entries: list[dict[str, Any]] = Field(default_factory=list)
-    updated_at_utc: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
-def persist_audit_entry(run_id: str, entry: dict[str, Any]) -> None:
-    validate_safe_id(run_id, "run_id")
-    path = resolve_contained_path(run_id, "audit_log.json")
-    existing: list[dict[str, Any]] = []
-    if path.exists():
+def _audit_path(run_id: str) -> Path:
+    from previs.services.artifact_store import resolve_contained_path
+
+    d = resolve_contained_path(run_id)
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "audit_log.json"
+
+
+def _lock_path(run_id: str) -> Path:
+    return _audit_path(run_id).with_suffix(".lock")
+
+
+def record_agent_run_audit(run_id: str, entry: dict[str, Any] | Any = None, **kwargs: Any) -> AgentAuditReport:
+    """Append an audit record atomically using a cross-process file lock."""
+    path = _audit_path(run_id)
+    lock_file = _lock_path(run_id)
+
+    payload: dict[str, Any] = {"run_id": run_id, "ts": time.time()}
+    if isinstance(entry, dict):
+        payload.update(entry)
+    if kwargs:
+        payload.update(kwargs)
+
+    with open(lock_file, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
         try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            existing = []
-    entry.setdefault("timestamp_utc", datetime.now(UTC).isoformat())
-    existing.append(entry)
-    atomic_write_text(path, json.dumps(existing, indent=2))
+            records: list[dict[str, Any]] = []
+            if path.exists():
+                raw = path.read_text(encoding="utf-8").strip()
+                if raw:
+                    try:
+                        parsed = json.loads(raw)
+                        if not isinstance(parsed, list):
+                            raise ValueError("audit log root is not a list")
+                        records = parsed
+                    except Exception as exc:
+                        backup = path.with_suffix(f".corrupt.{int(time.time())}.json")
+                        path.replace(backup)
+                        raise AuditCorruptionError(
+                            f"Audit log corrupt for {run_id}; backed up to {backup}"
+                        ) from exc
+
+            records.append(payload)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(records, indent=2), encoding="utf-8")
+            tmp.replace(path)
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+    return AgentAuditReport(run_id=run_id, ts=payload["ts"], status=payload.get("status"), entries=records)
 
 
-def load_audit_log(run_id: str) -> list[dict[str, Any]]:
-    validate_safe_id(run_id, "run_id")
-    path = resolve_contained_path(run_id, "audit_log.json")
+def read_agent_run_audit(run_id: str) -> list[dict[str, Any]]:
+    path = _audit_path(run_id)
     if not path.exists():
         return []
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def record_agent_run_audit(
-    run_id: str, entry: dict[str, Any] | None = None, **kwargs: Any
-) -> AgentAuditReport:
-    payload: dict[str, Any] = dict(entry or {})
-    payload.update(kwargs)
-    persist_audit_entry(run_id, payload)
-    return load_agent_run_audit(run_id)
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return []
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+        raise AuditCorruptionError(f"Audit log root is not a list for {run_id}")
+    return parsed
 
 
 def load_agent_run_audit(run_id: str) -> AgentAuditReport:
-    entries = load_audit_log(run_id)
-    return AgentAuditReport(run_id=run_id, status="loaded" if entries else "empty", entries=entries)
-
-
-def compare_agent_runs(run_id_a: str, run_id_b: str) -> dict[str, Any]:
-    """Loads both runs' persisted state/audit logs and computes real deltas."""
-    validate_safe_id(run_id_a, "run_id_a")
-    validate_safe_id(run_id_b, "run_id_b")
-
-    def _load_summary(rid: str) -> dict[str, Any]:
-        entries = load_audit_log(rid)
-        state_path = resolve_contained_path(rid, "agent_state.json")
-        state: dict[str, Any] = {}
-        if state_path.exists():
-            try:
-                state = json.loads(state_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                state = {}
-        return {
-            "run_id": rid,
-            "status": state.get("status", "unknown"),
-            "step_count": int(state.get("step_count", 0) or 0),
-            "spent_budget_usd": float(state.get("spent_budget_usd", 0.0) or 0.0),
-            "scenes_count": int(state.get("scenes_count", 0) or 0),
-            "frames_count": int(state.get("frames_count", 0) or 0),
-            "rejected_count": len(state.get("rejected_frames", []) or []),
-            "animatic_ready": bool(state.get("animatic_ready", False)),
-            "audit_entries_count": len(entries),
-        }
-
-    a = _load_summary(run_id_a)
-    b = _load_summary(run_id_b)
-    return {
-        "status": "compared",
-        "run_a": a,
-        "run_b": b,
-        "deltas": {
-            "step_count_delta": b["step_count"] - a["step_count"],
-            "spent_budget_usd_delta": round(b["spent_budget_usd"] - a["spent_budget_usd"], 6),
-            "scenes_count_delta": b["scenes_count"] - a["scenes_count"],
-            "frames_count_delta": b["frames_count"] - a["frames_count"],
-            "rejected_count_delta": b["rejected_count"] - a["rejected_count"],
-            "status_changed": a["status"] != b["status"],
-        },
-    }
+    records = read_agent_run_audit(run_id)
+    last_status = records[-1].get("status") if records else None
+    last_ts = records[-1].get("ts", time.time()) if records else time.time()
+    return AgentAuditReport(run_id=run_id, ts=last_ts, status=last_status, entries=records)

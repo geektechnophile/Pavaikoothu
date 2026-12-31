@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from previs.agents.continuity import ContinuityAuditReport, inspect_agent_continuity
 from previs.agents.controller import AgentController, DynamicToolExecutor
 from previs.agents.events import (
@@ -13,8 +11,9 @@ from previs.agents.events_stream import (
     FilteredAgentEvent,
     query_agent_events,
 )
+from previs.agents.llm_planner import model_driven_planner
 from previs.agents.overview import AgentRunOverview, build_agent_run_overview
-from previs.agents.planner import default_dynamic_planner, model_driven_planner
+from previs.agents.planner import default_dynamic_planner
 from previs.agents.replay import (
     AgentReplayReport,
     ReplayStepEntry,

@@ -1,226 +1,158 @@
-"""Asset domain models: the Asset Bible and everything an asset carries.
-
-An :class:`UniversalAsset` is the unit of work for Phase 1 (asset bible):
-identity, evidence, tracked properties, materials, components, artefacts,
-geometry, simulation state, domain-specialist output and validation reports.
-
-Unknown enum values coming from LLMs or external references are normalised
-to ``"other"``/``"real_world"`` instead of failing the whole extraction, and
-models accept (and preserve) extra fields so persisted bibles written by a
-newer schema version remain readable.
-"""
-
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, Field
 
 from previs.domain.models.evidence import (
     EvidenceSource,
+    PropertyConflict,
     TrackedProperty,
     ValidationReport,
 )
 
-AssetDomain = Literal[
-    "biological",
-    "non_biological",
-    "environmental",
-    "fictional_conceptual",
-    "other",
-]
-
-ASSET_DOMAINS: frozenset[str] = frozenset(
-    {"biological", "non_biological", "environmental", "fictional_conceptual", "other"}
-)
-
-RealWorldOrFictional = Literal["real_world", "fictional", "hybrid"]
-
-REAL_WORLD_OR_FICTIONAL: frozenset[str] = frozenset({"real_world", "fictional", "hybrid"})
-
-AssetStatus = Literal["draft", "generated", "placeholder", "failed", "approved"]
-
-ArtefactKind = Literal["image", "mesh", "document", "other"]
-
-ARTEFACT_KINDS: frozenset[str] = frozenset({"image", "mesh", "document", "other"})
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+AssetDomain = Literal["biological", "non_biological", "environmental", "fictional_conceptual", "other"]
+AssetStatus = Literal["draft", "placeholder", "generated", "awaiting_approval", "approved", "rejected", "failed"]
+ArtefactKind = Literal["image", "mesh", "cad", "texture", "rig", "animation", "simulation", "manifest"]
 
 
 class SceneOccurrence(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     scene_id: str
-    context_note: str = ""
+    shot_id: str | None = None
+    context_note: str | None = None
 
 
 class AssetIdentity(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     asset_id: str
     canonical_name: str
     aliases: list[str] = Field(default_factory=list)
     domain: AssetDomain = "other"
     category: str = "generic"
-    real_world_or_fictional: RealWorldOrFictional = "real_world"
+    subcategory: str = ""
+    real_world_or_fictional: Literal["real_world", "fictional", "hybrid"] = "real_world"
+    intended_use: str = ""
     scene_occurrences: list[SceneOccurrence] = Field(default_factory=list)
+    fictional_deviations: list[str] = Field(default_factory=list)
     unknown_parameters: list[str] = Field(default_factory=list)
-
-    @field_validator("domain", mode="before")
-    @classmethod
-    def _normalise_domain(cls, value: Any) -> Any:
-        if isinstance(value, str) and value not in ASSET_DOMAINS:
-            return "other"
-        return value
-
-    @field_validator("real_world_or_fictional", mode="before")
-    @classmethod
-    def _normalise_reality(cls, value: Any) -> Any:
-        if isinstance(value, str) and value not in REAL_WORLD_OR_FICTIONAL:
-            return "real_world"
-        return value
-
-
-class MaterialAsset(BaseModel):
-    """A PBR material definition attached to an asset."""
-
-    model_config = ConfigDict(extra="allow")
-
-    material_id: str
-    physical_material: str = "unspecified_matte"
-    base_color: str = "#808080"
-    roughness: float = Field(default=0.65, ge=0.0, le=1.0)
-    metallic: float = Field(default=0.0, ge=0.0, le=1.0)
-    maps: dict[str, str] = Field(default_factory=dict)
-
-
-class AssetComponent(BaseModel):
-    """One node in an asset's structural component hierarchy."""
-
-    model_config = ConfigDict(extra="allow")
-
-    component_id: str
-    parent_id: str | None = None
-    name: str = ""
-    kind: str = ""
-
-
-class ArtefactRecord(BaseModel):
-    """A generated file (image, mesh, ...) plus its provenance metadata."""
-
-    model_config = ConfigDict(extra="allow")
-
-    artefact_id: str
-    kind: ArtefactKind = "other"
-    format: str = ""
-    uri: str = ""
-    checksum_sha256: str | None = None
-    model_id: str | None = None
-    adapter_name: str | None = None
-    is_placeholder: bool = False
-    revision: int = 1
-    generation_metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("kind", mode="before")
-    @classmethod
-    def _normalise_kind(cls, value: Any) -> Any:
-        if isinstance(value, str) and value not in ARTEFACT_KINDS:
-            return "other"
-        return value
+    description: str = ""
+    source_spans: list[dict[str, Any]] = Field(default_factory=list)
+    confidence: float | None = None
+    mentions: int = 1
 
 
 class GeometrySpec(BaseModel):
-    """Dimensional and mesh state for an asset.
-
-    ``dimensions`` maps a name to either a plain number or a provenance
-    entry dict (``value``/``unit``/``provenance``/``confidence``/...), see
-    :class:`previs.agents.measurement.MeasurementAgent`.
-    """
-
-    model_config = ConfigDict(extra="allow")
-
+    coordinate_system: str = "right-handed Y-up"
+    unit_scale: str = "1 unit = 1 meter"
     dimensions: dict[str, Any] = Field(default_factory=dict)
     tolerances: dict[str, float] = Field(default_factory=dict)
-    topology_report: dict[str, Any] = Field(default_factory=dict)
     mesh_uri: str | None = None
-    bounds: Any = None
+    point_cloud_uri: str | None = None
+    topology_report: dict[str, Any] = Field(default_factory=dict)
+    bounds: dict[str, list[float]] | None = None
+    view_reconstruction_manifest: list[dict[str, Any]] = Field(default_factory=list)
+    # "reconstructed" (image-to-3D/CAD), "proxy_box" (labelled bounding box,
+    # NOT a reconstruction), or "none" (no geometry yet).
+    mode: Literal["reconstructed", "proxy_box", "cad", "none", "image_to_3d"] = "none"
+    source_image_uris: list[str] = Field(default_factory=list)
+
+
+class ComponentNode(BaseModel):
+    component_id: str
+    name: str
+    parent_id: str | None = None
+    material_id: str | None = None
+    transforms: dict[str, list[float]] = Field(default_factory=dict)
+    joints: list[dict[str, Any]] = Field(default_factory=list)
+    constraints: list[dict[str, Any]] = Field(default_factory=list)
+    connections: list[str] = Field(default_factory=list)
+    functional_role: str = ""
+
+
+class MaterialAsset(BaseModel):
+    material_id: str
+    physical_material: str
+    shader_model: str = "pbr_metallic_roughness"
+    base_color: str = "#808080"
+    roughness: float = Field(ge=0.0, le=1.0, default=0.5)
+    metallic: float = Field(ge=0.0, le=1.0, default=0.0)
+    ior: float = 1.45
+    maps: dict[str, str] = Field(default_factory=dict)
+    measured_or_reference_properties: dict[str, Any] = Field(default_factory=dict)
 
 
 class SimulationSpec(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-    status: str = "not_simulated"
+    status: Literal["not_simulated", "configured", "completed", "failed"] = "not_simulated"
     mass_kg: float | None = None
     density_kg_m3: float | None = None
-    solver: str = ""
-    validation_status: str = ""
+    inertia_tensor: list[float] | None = None
+    collision_shape: str | None = None
+    boundary_conditions: dict[str, Any] = Field(default_factory=dict)
+    solver: str | None = None
+    timestep_s: float | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
+    results_uri: str | None = None
+    validation_status: str = "not_simulated"
+
+
+class ArtefactRecord(BaseModel):
+    artefact_id: str
+    kind: ArtefactKind
+    format: str
+    uri: str
+    checksum_sha256: str
+    model_id: str | None = None
+    adapter_name: str | None = None
+    is_placeholder: bool = False
+    seed: int | None = None
+    revision: int = 1
+    view_name: str | None = None
+    generation_metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class UniversalAsset(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     identity: AssetIdentity
     evidence: list[EvidenceSource] = Field(default_factory=list)
     properties: list[TrackedProperty] = Field(default_factory=list)
-    materials: list[MaterialAsset] = Field(default_factory=list)
-    components: list[AssetComponent] = Field(default_factory=list)
-    artefacts: list[ArtefactRecord] = Field(default_factory=list)
     geometry: GeometrySpec = Field(default_factory=GeometrySpec)
-    simulation: SimulationSpec = Field(default_factory=SimulationSpec)
+    components: list[ComponentNode] = Field(default_factory=list)
+    materials: list[MaterialAsset] = Field(default_factory=list)
     domain_spec: dict[str, Any] = Field(default_factory=dict)
+    simulation: SimulationSpec = Field(default_factory=SimulationSpec)
+    artefacts: list[ArtefactRecord] = Field(default_factory=list)
     validation_reports: list[ValidationReport] = Field(default_factory=list)
+    conflicts: list[PropertyConflict] = Field(default_factory=list)
+    revision_history: list[dict[str, Any]] = Field(default_factory=list)
     status: AssetStatus = "draft"
-    reviewer_note: str = ""
     revision: int = 1
-    updated_at: str = Field(default_factory=_utc_now_iso)
+    reviewer_note: str | None = None
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    def latest_image_artefact(self) -> ArtefactRecord | None:
+        imgs = [a for a in self.artefacts if a.kind == "image"]
+        return imgs[-1] if imgs else None
+
+    def gate_summary(self, stage: str | None = None) -> dict[str, bool]:
+        summary: dict[str, bool] = {}
+        for r in self.validation_reports:
+            if stage is not None and getattr(r, "stage", None) != stage:
+                continue
+            summary[r.gate] = summary.get(r.gate, True) and (r.passed or r.waived)
+        return summary
 
 
 class AssetBible(BaseModel):
-    """The approved set of assets extracted for one run."""
-
-    model_config = ConfigDict(extra="allow")
-
     run_id: str
     project_id: str
+    screenplay_sha256: str = ""
+    waivers: list[dict[str, Any]] = Field(default_factory=list)
+    extractor_models: list[str] = Field(default_factory=list)
+    entity_resolution: dict[str, Any] = Field(default_factory=dict)
     image_style: str = "storyboard"
-    phase_status: str = "awaiting_asset_approval"
+    phase_status: Literal["draft", "awaiting_asset_approval", "approved", "blocked"] = "draft"
     assets: list[UniversalAsset] = Field(default_factory=list)
-    created_at: str = Field(default_factory=_utc_now_iso)
-    updated_at: str = Field(default_factory=_utc_now_iso)
+    updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def all_approved(self) -> bool:
-        return bool(self.assets) and all(asset.status == "approved" for asset in self.assets)
-
-
-# Backwards-friendly aliases (the dump only ever used the names above).
-Component = AssetComponent
-Geometry = GeometrySpec
-Simulation = SimulationSpec
-
-__all__ = [
-    "ASSET_DOMAINS",
-    "EvidenceSource",
-    "TrackedProperty",
-    "ARTEFACT_KINDS",
-    "REAL_WORLD_OR_FICTIONAL",
-    "ArtefactKind",
-    "ArtefactRecord",
-    "AssetBible",
-    "AssetComponent",
-    "AssetDomain",
-    "AssetIdentity",
-    "AssetStatus",
-    "Component",
-    "Geometry",
-    "GeometrySpec",
-    "MaterialAsset",
-    "RealWorldOrFictional",
-    "SceneOccurrence",
-    "Simulation",
-    "SimulationSpec",
-    "UniversalAsset",
-]
+        return bool(self.assets) and all(a.status == "approved" for a in self.assets)
